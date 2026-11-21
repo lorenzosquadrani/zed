@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use hayro::hayro_syntax::{
+use hayro_syntax::{
     Pdf,
     object::{Array, Dict, Name, ObjRef, Object, Rect},
     page::Page,

@@ -24,6 +24,18 @@ Other platforms are not yet available:
 - [Building Zed for Linux](./docs/src/development/linux.md)
 - [Building Zed for Windows](./docs/src/development/windows.md)
 
+### PDF preview in this fork
+
+Open a `.pdf` file to preview it, including files in remote projects. Use the
+magnifying glass button or `Ctrl+F` (`Cmd+F` on macOS) to search the document.
+`Enter` and `Shift+Enter` in the search field move between highlighted matches;
+`Escape` closes search. Drag over text to select it, then use `Ctrl+C` (`Cmd+C`
+on macOS) to copy. Scanned pages need an existing text layer for these features.
+
+Packaged builds include PDFium. Before building directly with Cargo, run
+`script/pdfium-fetch` to download the pinned library. The Linux development helper
+fetches it automatically for `script/pdf-dev build`, `test`, and `run`.
+
 ### Contributing
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.

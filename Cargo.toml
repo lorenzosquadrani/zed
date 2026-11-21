@@ -1117,11 +1117,7 @@ taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 # CPU PDF rasterization is interactive even in development builds.
 pdf_viewer = { opt-level = 1 }
-hayro = { opt-level = 3 }
-hayro-interpret = { opt-level = 3 }
 hayro-syntax = { opt-level = 3 }
-vello_cpu = { opt-level = 3 }
-vello_common = { opt-level = 3 }
 kurbo = { opt-level = 3 }
 skrifa = { opt-level = 3 }
 read-fonts = { opt-level = 3 }

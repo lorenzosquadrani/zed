@@ -2,6 +2,7 @@ mod geometry;
 mod links;
 mod raster;
 mod renderer;
+mod text;
 
 use std::{
     collections::BTreeMap,
@@ -50,6 +51,16 @@ actions!(
         LastPage,
         /// Reload the PDF from disk.
         Reload,
+        /// Search text in the PDF.
+        Find,
+        /// Go to the next search match.
+        NextMatch,
+        /// Go to the previous search match.
+        PreviousMatch,
+        /// Close PDF search.
+        CloseSearch,
+        /// Copy selected PDF text.
+        Copy,
     ]
 );
 
@@ -62,6 +73,7 @@ struct LoadedPdf {
     bytes: Arc<Vec<u8>>,
     pages: Vec<PageSize>,
     links: Vec<Vec<links::PageLink>>,
+    text: Arc<Vec<text::PageText>>,
     geometry: PageGeometry,
     renderer: Arc<renderer::Renderer>,
 }
@@ -74,6 +86,7 @@ pub struct PdfItem {
     bytes: Arc<Vec<u8>>,
     pages: Vec<PageSize>,
     links: Vec<Vec<links::PageLink>>,
+    text: Arc<Vec<text::PageText>>,
     geometry: PageGeometry,
     renderer: Arc<renderer::Renderer>,
     error: Option<String>,
@@ -97,6 +110,7 @@ impl PdfItem {
                 bytes,
                 pages: metadata.pages,
                 links: metadata.links,
+                text: Arc::new(metadata.text),
                 geometry,
                 renderer,
             })
@@ -119,6 +133,7 @@ impl PdfItem {
                         this.bytes = loaded.bytes;
                         this.pages = loaded.pages;
                         this.links = loaded.links;
+                        this.text = loaded.text;
                         this.geometry = loaded.geometry;
                         this.renderer = loaded.renderer;
                         this.entry_id = this
@@ -191,6 +206,7 @@ impl project::ProjectItem for PdfItem {
                     bytes: loaded.bytes,
                     pages: loaded.pages,
                     links: loaded.links,
+                    text: loaded.text,
                     geometry: loaded.geometry,
                     renderer: loaded.renderer,
                     error: None,
@@ -248,6 +264,15 @@ pub struct PdfViewer {
     visible: std::ops::Range<usize>,
     render_task: Option<Task<()>>,
     zoom_task: Option<Task<()>>,
+    search_input: Option<Entity<ui_input::InputField>>,
+    search_subscription: Option<Subscription>,
+    search_query: String,
+    matches: Vec<text::SearchMatch>,
+    active_match: Option<usize>,
+    search_task: Option<Task<()>>,
+    selection: Option<(text::Position, text::Position)>,
+    selecting: bool,
+
     #[cfg(test)]
     raster_requests: usize,
     _subscription: Subscription,
@@ -259,6 +284,9 @@ impl PdfViewer {
     fn new(item: Entity<PdfItem>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&item, |this: &mut Self, _, _, cx| {
             this.invalidate(cx);
+            this.selection = None;
+            this.selecting = false;
+            this.update_search(cx);
             cx.emit(());
         });
         cx.on_release(|this, cx| this.clear_pages(cx)).detach();
@@ -276,10 +304,147 @@ impl PdfViewer {
             visible: 0..0,
             render_task: None,
             zoom_task: None,
+            search_input: None,
+            search_subscription: None,
+            search_query: String::new(),
+            matches: Vec::new(),
+            active_match: None,
+            search_task: None,
+            selection: None,
+            selecting: false,
+
             #[cfg(test)]
             raster_requests: 0,
             _subscription: subscription,
         }
+    }
+
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_input.is_none() {
+            let input = cx.new(|cx| ui_input::InputField::new(window, cx, "Find in PDF…"));
+            let editor = input.read(cx).editor().clone();
+            let view = cx.entity().downgrade();
+            self.search_subscription = Some(editor.subscribe(
+                Box::new(move |event, _, cx| {
+                    if event == ui_input::ErasedEditorEvent::BufferEdited {
+                        view.update(cx, |this, cx| {
+                            this.search_query = this
+                                .search_input
+                                .as_ref()
+                                .map(|input| input.read(cx).text(cx))
+                                .unwrap_or_default();
+                            this.update_search(cx);
+                        })
+                        .log_err();
+                    }
+                }),
+                window,
+                cx,
+            ));
+            self.search_input = Some(input);
+        }
+        if let Some(input) = &self.search_input {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn update_search(&mut self, cx: &mut Context<Self>) {
+        self.matches.clear();
+        self.active_match = None;
+        self.search_task = None;
+        if self.search_query.is_empty() {
+            cx.notify();
+            return;
+        }
+        let pages = self.item.read(cx).text.clone();
+        let query = self.search_query.clone();
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            let matches = cx
+                .background_spawn(async move { text::search(&pages, &query) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.matches = matches;
+                this.navigate_match(false, cx);
+                cx.notify();
+            })
+            .log_err();
+        }));
+        cx.notify();
+    }
+
+    fn navigate_match(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        if self.matches.is_empty() {
+            return;
+        }
+        let count = self.matches.len();
+        let index = match self.active_match {
+            Some(index) if backwards => (index + count - 1) % count,
+            Some(index) => (index + 1) % count,
+            None if backwards => count - 1,
+            None => 0,
+        };
+        self.active_match = Some(index);
+        if let Some(matched) = self.matches.get(index) {
+            let position = self
+                .item
+                .read(cx)
+                .text
+                .get(matched.page)
+                .and_then(|page| page.characters.get(matched.characters.start))
+                .map(|character| links::Destination {
+                    page: matched.page,
+                    x: character.bounds.left,
+                    y: character.bounds.top,
+                });
+            if let Some(position) = position {
+                self.go_to_destination(position, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_search(&mut self, _: &CloseSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_subscription = None;
+        self.search_input = None;
+        self.search_query.clear();
+        self.update_search(cx);
+        window.focus(&self.focus_handle, cx);
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((first, last)) = self.selection {
+            let value = text::selected_text(&self.item.read(cx).text, first, last);
+            if !value.is_empty() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
+            }
+        }
+    }
+
+    fn text_position(
+        &self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &App,
+    ) -> Option<text::Position> {
+        let scale = self.scale(cx);
+        let item = self.item.read(cx);
+        let offset = self.scroll.offset();
+        let bounds = self.scroll.bounds();
+        let x = f32::from(position.x - bounds.origin.x - offset.x);
+        let y = f32::from(position.y - bounds.origin.y - offset.y);
+        let page_index = item.geometry.page_at(scale, y);
+        let page = item.pages.get(page_index)?;
+        let content_width =
+            (item.geometry.max_width * scale + PAGE_GAP * 2.0).max(f32::from(bounds.size.width));
+        let left = (content_width - page.width * scale) / 2.0;
+        let character = item.text.get(page_index)?.nearest(
+            (x - left) / scale,
+            (y - item.geometry.top(page_index, scale)) / scale,
+        )?;
+        Some(text::Position {
+            page: page_index,
+            character,
+        })
     }
 
     fn clear_pages(&mut self, cx: &mut App) {
@@ -480,12 +645,7 @@ impl PdfViewer {
         }
     }
 
-    fn scroll_wheel(
-        &mut self,
-        event: &gpui::ScrollWheelEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn scroll_wheel(&mut self, event: &gpui::ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.modifiers.control || event.modifiers.platform {
             let delta = event.delta.pixel_delta(px(20.0)).y;
             if delta != px(0.0) {
@@ -535,7 +695,7 @@ impl Render for PdfViewer {
             .h(px(item.geometry.height(scale)))
             .min_w_full()
             .min_h_full()
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel));
+            .on_scroll(cx.listener(Self::scroll_wheel));
         // Absolute page positions preserve the full scroll extent without
         // laying out thousands of off-screen placeholders on every frame.
         for index in self.visible.clone() {
@@ -562,6 +722,61 @@ impl Render for PdfViewer {
                 .items_center()
                 .justify_center()
                 .child(page_content);
+            if let Some(text) = item.text.get(index) {
+                let selection = self.selection.map(|(first, last)| {
+                    text::selection_range(index, text.characters.len(), first, last)
+                });
+                let mut colors = vec![None; text.characters.len()];
+                for (match_index, matched) in self
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, matched)| matched.page == index)
+                {
+                    let color = gpui::rgba(if self.active_match == Some(match_index) {
+                        0xff990099
+                    } else {
+                        0xffdd0055
+                    });
+                    if let Some(characters) = colors.get_mut(matched.characters.clone()) {
+                        characters.fill(Some(color));
+                    }
+                }
+                if let Some(selection) = selection {
+                    if let Some(characters) = colors.get_mut(selection) {
+                        characters.fill(Some(gpui::rgba(0x4488ff66)));
+                    }
+                }
+                let highlights = text
+                    .characters
+                    .iter()
+                    .zip(colors)
+                    .filter_map(|(character, color)| color.map(|color| (character.bounds, color)))
+                    .collect::<Vec<_>>();
+                page_element = page_element.child(
+                    gpui::canvas(
+                        move |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            for (rectangle, color) in &highlights {
+                                let bounds = gpui::Bounds::new(
+                                    bounds.origin
+                                        + point(
+                                            px(rectangle.left * scale),
+                                            px(rectangle.top * scale),
+                                        ),
+                                    gpui::size(
+                                        px((rectangle.right - rectangle.left) * scale),
+                                        px((rectangle.bottom - rectangle.top) * scale),
+                                    ),
+                                );
+                                window.paint_quad(gpui::fill(bounds, *color));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+            }
             for (link_index, link) in item.links.get(index).into_iter().flatten().enumerate() {
                 let destination = link.destination;
                 page_element = page_element.child(
@@ -601,6 +816,11 @@ impl Render for PdfViewer {
             .id("pdf-viewer")
             .key_context("PdfViewer")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::close_search))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|this, _: &NextMatch, _, cx| this.navigate_match(false, cx)))
+            .on_action(cx.listener(|this, _: &PreviousMatch, _, cx| this.navigate_match(true, cx)))
             .size_full()
             .bg(cx.theme().colors().editor_background)
             .on_action(
@@ -654,6 +874,13 @@ impl Render for PdfViewer {
                     )
                     .child(div().flex_1())
                     .child(
+                        IconButton::new("find-pdf", IconName::MagnifyingGlass)
+                            .tooltip(Tooltip::for_action_title("Find in PDF", &Find))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.find(&Find, window, cx)),
+                            ),
+                    )
+                    .child(
                         IconButton::new("zoom-out", IconName::Dash)
                             .tooltip(Tooltip::for_action_title("Zoom Out", &ZoomOut))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -682,6 +909,40 @@ impl Render for PdfViewer {
                             })),
                     ),
             )
+            .when_some(self.search_input.clone(), |view, input| {
+                view.child(
+                    h_flex()
+                        .key_context("PdfSearch")
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .child(div().flex_1().child(input))
+                        .child(Label::new(format!(
+                            "{} / {}",
+                            self.active_match.map_or(0, |index| index + 1),
+                            self.matches.len()
+                        )))
+                        .child(
+                            IconButton::new("previous-match", IconName::ChevronUp)
+                                .disabled(self.matches.is_empty())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.navigate_match(true, cx)),
+                                ),
+                        )
+                        .child(
+                            IconButton::new("next-match", IconName::ChevronDown)
+                                .disabled(self.matches.is_empty())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.navigate_match(false, cx)),
+                                ),
+                        )
+                        .child(IconButton::new("close-search", IconName::Close).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.close_search(&CloseSearch, window, cx)
+                            }),
+                        )),
+                )
+            })
             .when_some(error, |view, error| {
                 view.child(Label::new(error).color(Color::Error))
             })
@@ -695,7 +956,38 @@ impl Render for PdfViewer {
                     .track_scroll(&self.scroll)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
+                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.selection = this
+                                .text_position(event.position, cx)
+                                .map(|position| (position, position));
+                            this.selecting = this.selection.is_some();
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                        if this.selecting && event.pressed_button == Some(gpui::MouseButton::Left) {
+                            if let Some(position) = this.text_position(event.position, cx) {
+                                if let Some((first, _)) = this.selection {
+                                    this.selection = Some((first, position));
+                                }
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.selecting = false;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.selecting = false;
+                            cx.notify();
+                        }),
                     )
                     .child(content)
                     .child(
@@ -989,6 +1281,86 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn drag_selection_tracks_page_coordinates_after_zoom(cx: &mut gpui::TestAppContext) {
+        let (viewer, cx) = preview_with_bytes(renderer::tests::text_pdf(0), cx).await;
+        for zoom in [1.0, 0.5] {
+            viewer.update(cx, |viewer, cx| viewer.set_zoom(zoom, cx));
+            settle_pdf(cx);
+            let (first, last) = viewer.read_with(cx, |viewer, cx| {
+                let item = viewer.item.read(cx);
+                let page = &item.pages[0];
+                let bounds = viewer.scroll.bounds();
+                let content_width = (item.geometry.max_width * zoom + PAGE_GAP * 2.0)
+                    .max(f32::from(bounds.size.width));
+                let left = (content_width - page.width * zoom) / 2.0;
+                let position = |index: usize| {
+                    let rectangle = item.text[0].characters[index].bounds;
+                    bounds.origin
+                        + viewer.scroll.offset()
+                        + point(
+                            px(left + (rectangle.left + rectangle.right) / 2.0 * zoom),
+                            px(item.geometry.top(0, zoom)
+                                + (rectangle.top + rectangle.bottom) / 2.0 * zoom),
+                        )
+                };
+                (position(0), position(9))
+            });
+            cx.simulate_mouse_down(first, gpui::MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(last, gpui::MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(last, gpui::MouseButton::Left, Default::default());
+            viewer.read_with(cx, |viewer, cx| {
+                let (first, last) = viewer.selection.expect("mouse drag selects text");
+                assert_eq!(
+                    text::selected_text(&viewer.item.read(cx).text, first, last),
+                    "Hello café"
+                );
+                assert!(!viewer.selecting);
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn searches_navigates_and_copies_pdf_text(cx: &mut gpui::TestAppContext) {
+        let (viewer, cx) = preview_with_bytes(renderer::tests::text_pdf(0), cx).await;
+        viewer.update(cx, |viewer, cx| {
+            viewer.search_query = "pdf".into();
+            viewer.update_search(cx);
+        });
+        cx.run_until_parked();
+        viewer.update(cx, |viewer, cx| {
+            assert_eq!(viewer.matches.len(), 2);
+            assert_eq!(viewer.active_match, Some(0));
+            viewer.navigate_match(true, cx);
+            assert_eq!(viewer.active_match, Some(1));
+            viewer.navigate_match(false, cx);
+            assert_eq!(viewer.active_match, Some(0));
+            viewer.selection = Some((
+                text::Position {
+                    page: 0,
+                    character: 0,
+                },
+                text::Position {
+                    page: 0,
+                    character: 9,
+                },
+            ));
+        });
+        cx.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| viewer.copy(&Copy, window, cx));
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|clipboard| clipboard.text()),
+                Some("Hello café".into())
+            );
+        });
+        viewer.update(cx, |viewer, cx| {
+            viewer.item.update(cx, |_, cx| cx.emit(()));
+        });
+        cx.run_until_parked();
+        viewer.read_with(cx, |viewer, _| assert!(viewer.selection.is_none()));
+    }
+
+    #[gpui::test]
     async fn clicking_contents_link_jumps_to_section(cx: &mut gpui::TestAppContext) {
         let (viewer, cx) = preview_with_bytes(renderer::tests::linked_pdf(), cx).await;
         settle_pdf(cx);
@@ -1056,7 +1428,7 @@ mod tests {
             viewer.pages[&0].image.as_ref().expect("page").id
         });
         let position = viewer.read_with(cx, |viewer, _| viewer.scroll.bounds().center());
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-320.0))),
             ..Default::default()
@@ -1363,7 +1735,7 @@ mod tests {
             ..Default::default()
         };
         cx.simulate_mouse_move(position, None, modifiers);
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position,
             delta: gpui::ScrollDelta::Lines(point(0.0, 1.0)),
             modifiers,

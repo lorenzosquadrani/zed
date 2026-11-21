@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use anyhow::{Result, anyhow, ensure};
-use hayro::{RenderCache, RenderSettings, hayro_interpret::InterpreterSettings, hayro_syntax::Pdf};
+use hayro_syntax::Pdf;
+use pdfium_render::prelude::*;
 
 // Keep each output bitmap within the texture atlas limits and 16 MiB.
 pub const MAX_DIMENSION: u16 = 2048;
@@ -69,21 +71,54 @@ impl RasterSize {
     }
 }
 
-pub fn render_page<'a>(
-    document: &'a Pdf,
-    cache: &RenderCache<'a>,
-    index: usize,
-    size: RasterSize,
-) -> Result<hayro::vello_cpu::Pixmap> {
-    let page = document
-        .pages()
-        .get(index)
-        .ok_or_else(|| anyhow!("PDF page does not exist"))?;
-    let (width, height) = page.render_dimensions();
-    ensure!(
-        width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0,
-        "Invalid PDF page dimensions"
-    );
+pub fn pdfium() -> Result<&'static Pdfium> {
+    // pdfium-render permits binding the native library only once per process.
+    static PDFIUM: std::sync::OnceLock<Result<Pdfium, String>> = std::sync::OnceLock::new();
+    match PDFIUM.get_or_init(|| load_pdfium().map_err(|error| format!("{error:#}"))) {
+        Ok(pdfium) => Ok(pdfium),
+        Err(error) => Err(anyhow!("{error}")),
+    }
+}
+
+fn load_pdfium() -> Result<Pdfium> {
+    let executable = std::env::current_exe().context("Cannot locate PDFium beside application")?;
+    let directory = executable
+        .parent()
+        .context("Application directory missing")?;
+    let paths = [
+        directory.to_path_buf(),
+        directory.join("../lib"),
+        directory.join("../Frameworks"),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/pdfium/{}-{}/lib",
+            if cfg!(target_os = "macos") {
+                "mac"
+            } else if cfg!(target_os = "windows") {
+                "win"
+            } else {
+                "linux"
+            },
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x64"
+            }
+        )),
+    ];
+    for directory in paths {
+        let library = Pdfium::pdfium_platform_library_name_at_path(&directory);
+        if library.is_file() {
+            return Ok(Pdfium::new(
+                Pdfium::bind_to_library(library).context("Cannot load bundled PDFium library")?,
+            ));
+        }
+    }
+    anyhow::bail!(
+        "Bundled PDFium library missing. Run script/pdfium-fetch before building PDF preview"
+    )
+}
+
+pub fn render_page(document: &PdfDocument<'_>, index: usize, size: RasterSize) -> Result<Vec<u8>> {
     ensure!(
         size.width > 0
             && size.height > 0
@@ -91,19 +126,52 @@ pub fn render_page<'a>(
             && size.height <= MAX_DIMENSION,
         "Invalid PDF raster dimensions"
     );
-    // Key the render by its actual pixel dimensions, including at the cap.
-    // This also makes nearby zoom levels with identical dimensions reusable.
-    let scale = (f32::from(size.width) / width).min(f32::from(size.height) / height);
-    Ok(hayro::render(
-        page,
-        cache,
-        &InterpreterSettings::default(),
-        &RenderSettings {
-            x_scale: scale,
-            y_scale: scale,
-            width: Some(size.width),
-            height: Some(size.height),
-            bg_color: hayro::vello_cpu::color::palette::css::WHITE,
-        },
-    ))
+    let index = i32::try_from(index).context("PDF page index is too large")?;
+    let page = document.pages().get(index)?;
+    let bitmap = page.render_with_config(
+        &PdfRenderConfig::new().set_fixed_size(size.width.into(), size.height.into()),
+    )?;
+    let mut pixels = bitmap.as_rgba_bytes();
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok(pixels)
+}
+
+pub fn page_text(page: &PdfPage<'_>) -> Result<crate::text::PageText> {
+    let text = page.text()?;
+    let factor = 16.0;
+    let config = PdfRenderConfig::new().set_fixed_size(
+        (page.width().value * factor).round() as i32,
+        (page.height().value * factor).round() as i32,
+    );
+    let mut characters = Vec::new();
+    for character in text.chars().iter() {
+        let Some(value) = character.unicode_char() else {
+            continue;
+        };
+        let rectangle = character.loose_bounds()?;
+        let corners = [
+            (rectangle.left(), rectangle.top()),
+            (rectangle.right(), rectangle.top()),
+            (rectangle.left(), rectangle.bottom()),
+            (rectangle.right(), rectangle.bottom()),
+        ];
+        let mut bounds = crate::text::Bounds {
+            left: f32::INFINITY,
+            top: f32::INFINITY,
+            right: f32::NEG_INFINITY,
+            bottom: f32::NEG_INFINITY,
+        };
+        for (x, y) in corners {
+            let (x, y) = page.points_to_pixels(x, y, &config)?;
+            let (x, y) = (x as f32 / factor, y as f32 / factor);
+            bounds.left = bounds.left.min(x);
+            bounds.right = bounds.right.max(x);
+            bounds.top = bounds.top.min(y);
+            bounds.bottom = bounds.bottom.max(y);
+        }
+        characters.push(crate::text::Character { value, bounds });
+    }
+    Ok(crate::text::PageText { characters })
 }

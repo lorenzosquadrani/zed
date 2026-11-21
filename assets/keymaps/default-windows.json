@@ -1608,8 +1608,24 @@
     },
   },
   {
+    "context": "PdfSearch",
+    "bindings": {
+      "enter": "pdf_viewer::NextMatch",
+      "shift-enter": "pdf_viewer::PreviousMatch",
+      "escape": "pdf_viewer::CloseSearch",
+    },
+  },
+  {
+    "context": "PdfViewer && !Editor",
+    "bindings": { "ctrl-c": "pdf_viewer::Copy" },
+  },
+  {
     "context": "PdfViewer",
     "bindings": {
+      "ctrl-f": "pdf_viewer::Find",
+      "escape": "pdf_viewer::CloseSearch",
+      "ctrl-g": "pdf_viewer::NextMatch",
+      "ctrl-shift-g": "pdf_viewer::PreviousMatch",
       "ctrl-=": "pdf_viewer::ZoomIn",
       "ctrl-+": "pdf_viewer::ZoomIn",
       "ctrl--": "pdf_viewer::ZoomOut",

@@ -19,6 +19,9 @@ cd "$repo_dir"
 command=${1:-run}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command" in
+    build|test|run) "$repo_dir/script/pdfium-fetch" ;;
+esac
+case "$command" in
     build) exec cargo build -p zed "$@" ;;
     server)
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"

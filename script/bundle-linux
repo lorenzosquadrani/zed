@@ -209,6 +209,11 @@ find_libs() {
 mkdir -p "${zed_dir}/lib"
 rm -rf "${zed_dir}/lib/*"
 cp $(find_libs) "${zed_dir}/lib"
+pdfium_arch=x64
+if [[ "$target_triple" == aarch64-* ]]; then pdfium_arch=arm64; fi
+script/pdfium-fetch "linux-$pdfium_arch"
+cp "target/pdfium/linux-$pdfium_arch/lib/libpdfium.so" "${zed_dir}/lib/"
+cp "target/pdfium/linux-$pdfium_arch/LICENSE" "${zed_dir}/lib/PDFium-LICENSE"
 
 # Icons
 mkdir -p "${zed_dir}/share/icons/hicolor/512x512/apps"

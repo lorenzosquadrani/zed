@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Fetch the pinned PDFium binary and its license for development or packaging."""
+import hashlib
+import io
+import platform
+from pathlib import Path
+import sys
+import tarfile
+import urllib.request
+
+RELEASE = "8125"
+CHECKSUMS = {
+    "linux-x64": "e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659",
+    "linux-arm64": "8b8818f2ec57d1b213d952ca6d7f0ffeca9d0110487d0e20ad83ba918bc92efa",
+    "mac-x64": "8a5193535b80c7215d8932f6647ae5097465b6dba2811602c21e120c2af112b0",
+    "mac-arm64": "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d",
+    "win-x64": "9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b",
+    "win-arm64": "d394ba61991fb53f4d87f70988035f337d9e73f2bd2c3c1b966df8c43fcabb05",
+}
+
+
+def main():
+    operating_system = {"Linux": "linux", "Darwin": "mac", "Windows": "win"}[platform.system()]
+    architecture = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine().lower()]
+    target = sys.argv[1] if len(sys.argv) > 1 else f"{operating_system}-{architecture}"
+    expected = CHECKSUMS[target]
+    root = Path(__file__).resolve().parent.parent
+    destination = root / "target" / "pdfium" / target
+    library = {"linux": "libpdfium.so", "mac": "libpdfium.dylib", "win": "pdfium.dll"}[target.split("-")[0]]
+    marker = destination / "archive.sha256"
+    if marker.exists() and marker.read_text().strip() == expected and (destination / "lib" / library).exists():
+        print(destination)
+        return
+    url = f"https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F{RELEASE}/pdfium-{target}.tgz"
+    with urllib.request.urlopen(url, timeout=120) as response:
+        archive = response.read()
+    if hashlib.sha256(archive).hexdigest() != expected:
+        raise ValueError("PDFium archive checksum mismatch")
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as contents:
+        for name in [f"{'bin' if target.startswith('win-') else 'lib'}/{library}", "LICENSE"]:
+            member = contents.getmember(name)
+            if not member.isfile():
+                raise ValueError(f"Expected a regular archive file: {name}")
+            with contents.extractfile(member) as source:
+                output = destination / ("lib/" + library if name.endswith(library) else name)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(source.read())
+    marker.write_text(expected + "\n")
+    print(destination)
+
+
+if __name__ == "__main__":
+    main()

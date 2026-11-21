@@ -6,6 +6,7 @@ if [[ ! -f /run/.toolboxenv ]]; then
     exec "$repo_dir/script/pdf-dev" bash "$repo_dir/script/pdf-bench" "$@"
 fi
 cd "$repo_dir"
+"$repo_dir/script/pdfium-fetch"
 feature_tree=$(cargo tree -p pdf_viewer_benchmarks -e normal,build,dev,features)
 if grep -F 'feature "test-support"' <<< "$feature_tree"; then
     echo 'PDF benchmark must not enable test-support' >&2
@@ -18,7 +19,7 @@ if [[ ${PDF_BENCH_UNOPTIMIZED:-0} == 1 ]]; then
         echo 'PDF_BENCH_UNOPTIMIZED requires PDF_BENCH_PROFILE=dev' >&2
         exit 1
     fi
-    for package in hayro hayro-interpret hayro-syntax vello_cpu vello_common kurbo skrifa read-fonts; do
+    for package in hayro-syntax pdfium-render; do
         cargo_options+=(--config "profile.dev.package.$package.opt-level=0")
     done
 fi

@@ -24,6 +24,7 @@ if [[ "$mode" == --bundle ]]; then
     [[ -f /run/.toolboxenv ]] || { printf 'Use --build-only from the host.\n' >&2; exit 1; }
     [[ $(uname -m) == x86_64 ]] || { printf 'This bundle currently supports x86-64 Linux only.\n' >&2; exit 1; }
     export ZED_UPDATE_EXPLANATION="Personal PDF fork. Update with $repo_dir/script/pdf-install --update"
+    "$repo_dir/script/pdfium-fetch"
     cargo fmt -p remote -p pdf_viewer -- --check
     ITERATIONS=20 cargo test --locked -p pdf_viewer
     cargo test --locked -p remote --lib transport::ssh::tests
@@ -46,6 +47,8 @@ if [[ "$mode" == --bundle ]]; then
     bundle_dir=$(mktemp -d "$repo_dir/target/pdf-install/bundle.XXXXXX")
     app_dir="$bundle_dir/zed.app"
     mkdir -p "$app_dir/bin" "$app_dir/libexec" "$app_dir/lib"
+    cp target/pdfium/linux-x64/lib/libpdfium.so "$app_dir/lib/"
+    cp target/pdfium/linux-x64/LICENSE "$app_dir/lib/PDFium-LICENSE"
     cp target/pdf-native/release-fast/zed "$app_dir/libexec/zed-editor"
     cp target/pdf-native/release-fast/cli "$app_dir/bin/zed"
     cp target/remote_server/x86_64-unknown-linux-musl/release-fast/remote_server "$bundle_dir/remote_server"

@@ -28,6 +28,8 @@ $Architecture = if ($Architecture) {
 }
 
 $CargoOutDir = "./target/$Architecture-pc-windows-msvc/release"
+$PdfiumArchitecture = if ($Architecture -eq "aarch64") { "arm64" } else { "x64" }
+python "$PSScriptRoot/pdfium-fetch" "win-$PdfiumArchitecture"
 
 function Get-VSArch {
     param(
@@ -117,6 +119,8 @@ function BuildZedAndItsFriends {
     Write-Output "Building Zed and its friends, for channel: $channel"
     # Build zed.exe, cli.exe and auto-update-helper.exe
     cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
+    Copy-Item -Path "target/pdfium/win-$PdfiumArchitecture/lib/pdfium.dll" -Destination "$innoDir/pdfium.dll" -Force
+    Copy-Item -Path "target/pdfium/win-$PdfiumArchitecture/LICENSE" -Destination "$innoDir/PDFium-LICENSE" -Force
     Copy-Item -Path ".\$CargoOutDir\zed.exe" -Destination "$innoDir\Zed.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force

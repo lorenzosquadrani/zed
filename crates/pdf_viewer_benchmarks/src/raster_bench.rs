@@ -3,7 +3,9 @@
 mod raster;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use hayro::RenderCache;
+#[allow(dead_code)]
+#[path = "../../pdf_viewer/src/text.rs"]
+mod text;
 use raster::{PageSize, RasterSize};
 use std::{hint::black_box, sync::Arc, time::Duration};
 
@@ -58,18 +60,20 @@ fn fixture(page_count: usize) -> Arc<Vec<u8>> {
 }
 
 fn benchmark(criterion: &mut Criterion) {
+    let pdfium = raster::pdfium().expect("bundled PDFium");
     let mut group = criterion.benchmark_group("pdf_raster");
     group.sample_size(10);
     group.warm_up_time(Duration::from_millis(500));
     group.measurement_time(Duration::from_secs(2));
     for page_count in [1, 100, 1000] {
         let bytes = fixture(page_count);
-        let document = raster::open(bytes.clone()).expect("fixture opens");
+        let document = pdfium
+            .load_pdf_from_byte_slice(bytes.as_slice(), None)
+            .expect("fixture opens");
         assert_eq!(
-            raster::metadata(&document).expect("metadata").len(),
+            usize::try_from(document.pages().len()).expect("page count"),
             page_count
         );
-        let cache = RenderCache::new();
         let sizes = [1.0, 1.25].map(|scale| {
             RasterSize::for_page(
                 PageSize {
@@ -81,52 +85,41 @@ fn benchmark(criterion: &mut Criterion) {
             )
         });
         for size in sizes {
-            let cold = raster::open(bytes.clone()).expect("fixture opens");
-            let cold = raster::render_page(&cold, &RenderCache::new(), page_count - 1, size)
-                .expect("cold raster");
-            let warm =
-                raster::render_page(&document, &cache, page_count - 1, size).expect("warm raster");
-            assert_eq!(cold.data(), warm.data(), "cache reuse must preserve pixels");
-            assert_eq!(
-                usize::from(warm.width()) * usize::from(warm.height()),
-                size.pixels()
-            );
-            assert!(warm.data().iter().any(|pixel| pixel.r < 200));
+            let cold = pdfium
+                .load_pdf_from_byte_slice(bytes.as_slice(), None)
+                .expect("fixture opens");
+            let cold = raster::render_page(&cold, page_count - 1, size).expect("cold raster");
+            let warm = raster::render_page(&document, page_count - 1, size).expect("warm raster");
+            assert_eq!(cold, warm, "cache reuse must preserve pixels");
+            assert_eq!(warm.len() / 4, size.pixels());
+            assert!(warm.chunks_exact(4).any(|pixel| pixel[2] < 200));
         }
-        // These are deliberately distinct cache states: the checkpoint recreated
-        // both structures on every zoom; the worker retains them across zooms.
         group.bench_with_input(
-            BenchmarkId::new("cold_document_and_cache", page_count),
+            BenchmarkId::new("cold_document", page_count),
             &page_count,
             |bench, _| {
                 let mut iteration = 0;
                 bench.iter(|| {
-                    let document = raster::open(bytes.clone()).expect("fixture opens");
-                    let image = raster::render_page(
-                        &document,
-                        &RenderCache::new(),
-                        page_count - 1,
-                        sizes[iteration % 2],
-                    )
-                    .expect("raster");
+                    let document = pdfium
+                        .load_pdf_from_byte_slice(bytes.as_slice(), None)
+                        .expect("fixture opens");
+                    let image =
+                        raster::render_page(&document, page_count - 1, sizes[iteration % 2])
+                            .expect("raster");
                     iteration += 1;
                     black_box(image);
                 });
             },
         );
         group.bench_with_input(
-            BenchmarkId::new("retained_document_and_cache", page_count),
+            BenchmarkId::new("retained_document", page_count),
             &page_count,
             |bench, _| {
                 let mut iteration = 0;
                 bench.iter(|| {
-                    let image = raster::render_page(
-                        &document,
-                        &cache,
-                        page_count - 1,
-                        sizes[iteration % 2],
-                    )
-                    .expect("raster");
+                    let image =
+                        raster::render_page(&document, page_count - 1, sizes[iteration % 2])
+                            .expect("raster");
                     iteration += 1;
                     black_box(image);
                 });

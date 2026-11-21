@@ -230,6 +230,13 @@ function sign_app_binaries() {
     rm -rf "${app_path}/Contents/Frameworks"
     mkdir -p "${app_path}/Contents/Frameworks"
 
+    pdfium_arch=x64
+    if [[ "$target_triple" == aarch64-* ]]; then pdfium_arch=arm64; fi
+    script/pdfium-fetch "mac-$pdfium_arch"
+    cp "target/pdfium/mac-$pdfium_arch/lib/libpdfium.dylib" "${app_path}/Contents/Frameworks/"
+    cp "target/pdfium/mac-$pdfium_arch/LICENSE" "${app_path}/Contents/Frameworks/PDFium-LICENSE"
+    sign_binary "${app_path}/Contents/Frameworks/libpdfium.dylib"
+
     echo "Downloading git binary"
     download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
 
