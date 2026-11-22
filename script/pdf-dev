@@ -25,7 +25,7 @@ case "$command" in
     build) exec cargo build -p zed "$@" ;;
     server)
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
-        exec cargo build -p remote_server --features debug-embed --target-dir target/remote_server --target x86_64-unknown-linux-musl "$@"
+        exec cargo build -p remote_server --bin remote-server --features debug-embed --target-dir target/remote_server --target x86_64-unknown-linux-musl "$@"
         ;;
     server-smoke) exec bash "$repo_dir/script/pdf-server-smoke" "$@" ;;
     check) exec cargo check -p pdf_viewer -p zed -p remote_server "$@" ;;

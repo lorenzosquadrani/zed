@@ -2,17 +2,25 @@
 set -euo pipefail
 
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-server_binary=${1:-"$repo_dir/target/remote_server/x86_64-unknown-linux-musl/debug/remote_server"}
+server_binary=${1:-"$repo_dir/target/remote_server/x86_64-unknown-linux-musl/debug/remote-server"}
 smoke_dir=$(mktemp -d /tmp/zed-pdf-server-smoke.XXXXXX)
 
 # Moving only the working directory is insufficient: asset discovery also walks
 # the executable's ancestors, which would still find the development checkout.
 if [[ $server_binary == *.gz ]]; then
-    gzip -dc -- "$server_binary" > "$smoke_dir/remote_server"
-    chmod +x "$smoke_dir/remote_server"
+    gzip -dc -- "$server_binary" > "$smoke_dir/remote-server"
+    chmod +x "$smoke_dir/remote-server"
 else
-    cp --reflink=auto -- "$server_binary" "$smoke_dir/remote_server"
+    cp --reflink=auto -- "$server_binary" "$smoke_dir/remote-server"
 fi
+expected_version=${2:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$repo_dir/crates/zed/Cargo.toml")}
+actual_version=$("$smoke_dir/remote-server" version)
+if [[ -z "$expected_version" || "$actual_version" != "$expected_version" ]]; then
+    printf 'Remote server version mismatch: editor %s, server %s. Refusing a stale or incompatible server.\n' \
+        "$expected_version" "$actual_version" >&2
+    exit 1
+fi
+
 export XDG_CONFIG_HOME="$smoke_dir/config"
 export XDG_DATA_HOME="$smoke_dir/data"
 export XDG_CACHE_HOME="$smoke_dir/cache"
@@ -20,7 +28,7 @@ export XDG_STATE_HOME="$smoke_dir/state"
 cd "$smoke_dir"
 
 status=0
-timeout --kill-after=2s 5s ./remote_server run \
+timeout --kill-after=2s 5s ./remote-server run \
     --log-file "$smoke_dir/server.log" \
     --pid-file "$smoke_dir/server.pid" \
     --stdin-socket "$smoke_dir/stdin.sock" \

@@ -41,7 +41,7 @@ if [[ "$mode" == --bundle ]]; then
     cargo build --locked --profile release-fast --target-dir target/pdf-native -p zed -p cli
     RUSTFLAGS='-C symbol-mangling-version=v0 --cfg tokio_unstable -C target-feature=+crt-static' \
         cargo build --locked --profile release-fast --target-dir target/remote_server \
-        --target x86_64-unknown-linux-musl -p remote_server --features debug-embed
+        --target x86_64-unknown-linux-musl -p remote_server --bin remote-server --features debug-embed
 
     mkdir -p target/pdf-install
     bundle_dir=$(mktemp -d "$repo_dir/target/pdf-install/bundle.XXXXXX")
@@ -51,11 +51,11 @@ if [[ "$mode" == --bundle ]]; then
     cp target/pdfium/linux-x64/LICENSE "$app_dir/lib/PDFium-LICENSE"
     cp target/pdf-native/release-fast/zed "$app_dir/libexec/zed-editor"
     cp target/pdf-native/release-fast/cli "$app_dir/bin/zed"
-    cp target/remote_server/x86_64-unknown-linux-musl/release-fast/remote_server "$bundle_dir/remote_server"
+    cp target/remote_server/x86_64-unknown-linux-musl/release-fast/remote-server "$bundle_dir/remote-server"
     llvm-objcopy --strip-debug --discard-all "$app_dir/libexec/zed-editor"
     llvm-objcopy --strip-debug --discard-all "$app_dir/bin/zed"
-    llvm-objcopy --strip-debug --discard-all "$bundle_dir/remote_server"
-    gzip -n -c "$bundle_dir/remote_server" > "$app_dir/libexec/remote-server-linux-x86_64.gz"
+    llvm-objcopy --strip-debug --discard-all "$bundle_dir/remote-server"
+    gzip -n -c "$bundle_dir/remote-server" > "$app_dir/libexec/remote-server-linux-x86_64.gz"
     sha256sum "$app_dir/libexec/remote-server-linux-x86_64.gz" | cut -d ' ' -f 1 \
         > "$app_dir/libexec/remote-server-linux-x86_64.sha256"
     bash script/pdf-server-smoke "$app_dir/libexec/remote-server-linux-x86_64.gz"
