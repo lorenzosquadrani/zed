@@ -527,8 +527,15 @@ message Envelope {
     ResolveGlobalSkillPath resolve_global_skill_path = 502;
     ResolveGlobalSkillPathResponse resolve_global_skill_path_response = 503;
     ApplyGlobalSkillFileOperation apply_global_skill_file_operation = 504;
-    ReadProjectFile read_project_file = 505;
-    ReadProjectFileResponse read_project_file_response = 506; // current max
+    ResourceApprovalRequest resource_approval_request = 505;
+    ResourceApprovalResponse resource_approval_response = 506;
+    StageRemoteCommand stage_remote_command = 507;
+    StageRemoteCommandResponse stage_remote_command_response = 508;
+    ReleaseStagedCommand release_staged_command = 509; // current max
+
+        // Fork-only messages: numbered far above upstream to avoid collisions.
+        ReadProjectFile read_project_file = 1000;
+        ReadProjectFileResponse read_project_file_response = 1001;
   }
 
   reserved 87 to 88;
@@ -625,4 +632,13 @@ message SpawnKernelResponse {
 message KillKernel {
   string kernel_id = 1;
   uint64 project_id = 2;
+}
+
+message ResourceApprovalRequest {
+  uint64 project_id = 1;
+  string request_json = 2;
+}
+
+message ResourceApprovalResponse {
+  bool allowed = 1;
 }
