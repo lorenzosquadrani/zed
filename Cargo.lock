@@ -13364,8 +13364,8 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "hayro-syntax",
- "http_client",
  "image",
  "language",
  "node_runtime",
@@ -13401,7 +13401,7 @@ version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "296b1146652b486ea6eea0d316e85ab6837ff69e8d2b1568e6fa7bc38bd4c00e"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags 2.13.2",
  "bytemuck",
  "bytes 1.12.1",
  "chrono",
