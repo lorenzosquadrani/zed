@@ -1810,7 +1810,6 @@ mod tests {
         use client::{Client, UserStore};
         use fs::{FakeFs, Fs as _};
         use language::LanguageRegistry;
-        use node_runtime::NodeRuntime;
         use project::ProjectItem as _;
         use remote::RemoteClient;
         use remote_server::{HeadlessAppState, HeadlessProject};
@@ -1840,10 +1839,10 @@ mod tests {
         let _headless = server_cx.new(|cx| {
             HeadlessProject::new(
                 HeadlessAppState {
-                    session,
+                    session: session.clone(),
                     fs: server_fs.clone(),
                     http_client: Arc::new(http_client::BlockedHttpClient),
-                    node_runtime: NodeRuntime::unavailable(),
+                    managed_resources: HeadlessProject::create_managed_resources(session, cx),
                     languages: Arc::new(LanguageRegistry::new(cx.background_executor().clone())),
                     extension_host_proxy: Arc::new(extension::ExtensionHostProxy::new()),
                     startup_time: std::time::Instant::now(),
@@ -1872,12 +1871,13 @@ mod tests {
             .insert_file("/remote/report.pdf", b"not the remote PDF".to_vec())
             .await;
         let languages = Arc::new(LanguageRegistry::test(cx.executor()));
+        let managed_resources = cx.new(|_| managed_resources::ManagedResourceStore::default());
         let project = cx.update(|cx| {
             Project::init(&client, cx);
             Project::remote(
                 remote,
                 client,
-                NodeRuntime::unavailable(),
+                managed_resources,
                 user_store,
                 languages,
                 local_fs,
